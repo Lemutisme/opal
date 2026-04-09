@@ -274,6 +274,9 @@ class vLLMRollout(BaseRollout):
                 "temperature": self.config.val_kwargs.temperature,
                 "n": 1,  # if validate, already repeat in ray_trainer
             }
+        # Capture the effective n before entering the context manager,
+        # since update_sampling_params restores the original value on exit.
+        effective_n = kwargs.get("n", self.sampling_params.n) if not do_sample or is_validate else self.sampling_params.n
 
         lora_requests = None
         if self.lora_kwargs:
@@ -308,14 +311,13 @@ class vLLMRollout(BaseRollout):
         rollout_log_probs = pad_2d_list_to_length(rollout_log_probs, -1, max_length=self.config.response_length).to(idx.device)
         rollout_log_probs = rollout_log_probs.to(torch.float32)
 
-        if self.sampling_params.n > 1 and do_sample:
-            idx = _repeat_interleave(idx, self.sampling_params.n)
-            attention_mask = _repeat_interleave(attention_mask, self.sampling_params.n)
-            position_ids = _repeat_interleave(position_ids, self.sampling_params.n)
-            batch_size = batch_size * self.sampling_params.n
-            # NOTE(linjunrong): for multi-turn https://github.com/volcengine/verl/pull/1037
-            if "tools_kwargs" in non_tensor_batch.keys():
-                non_tensor_batch["tools_kwargs"] = _repeat_interleave(non_tensor_batch["tools_kwargs"], self.sampling_params.n)
+        if effective_n > 1 and do_sample:
+            idx = _repeat_interleave(idx, effective_n)
+            attention_mask = _repeat_interleave(attention_mask, effective_n)
+            position_ids = _repeat_interleave(position_ids, effective_n)
+            batch_size = batch_size * effective_n
+            # Keep non-tensor metadata aligned with repeated rollout samples.
+            non_tensor_batch = {key: _repeat_interleave(val, effective_n) for key, val in non_tensor_batch.items()}
 
         seq = torch.cat([idx, response], dim=-1)
 

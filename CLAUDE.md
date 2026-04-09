@@ -28,6 +28,12 @@ pytest path/to/test.py     # single test file
 pytest path/to/test.py::test_name  # single test
 ```
 
+## Use `.venv`
+
+```
+source /workspace/OAPL/.venv/bin/activate
+```
+
 ## Linting
 
 Ruff is configured in `pyproject.toml` (line-length=300). Run: `ruff check verl/`
@@ -47,6 +53,81 @@ Key training parameters:
 - `algorithm.beta2` — KL regularization coefficient (β in the paper, default 0.001)
 - `critic.beta1` — temperature for V* estimation (β₁, softmax temperature for log-sum-exp)
 - `critic.convert_to_v_star=True` — convert critic values using β₁·ln(mean(exp(r/β₁)))
+
+### Local 2-GPU Smoke Test
+
+The following setup was validated locally for a 2-GPU smoke test with `Qwen/Qwen3-4B-Instruct-2507`.
+
+Important notes:
+
+- Use a single Python environment consistently. Mixing `conda` and `.venv` leads to confusing dependency resolution.
+- Pin `transformers` to `<5`. Current OAPL code imports `AutoModelForVision2Seq`, which is not available in `transformers==5.x`.
+- Put Ray temp files, Hugging Face cache, and VeRL dataset cache under `/workspace`, not `/tmp`, otherwise the root overlay filesystem can fill up.
+- For a smoke test, it is acceptable to use `/workspace/data/oapl_round1_train.parquet` as both `train_files` and `val_files`. This is not a real held-out evaluation.
+
+```bash
+cd /workspace/OAPL
+
+# python -m pip install --no-cache-dir "transformers[hf_xet]>=4.52,<5"
+# ray stop --force
+
+mkdir -p /workspace/tmp/tmp /workspace/tmp/hf /workspace/tmp/ray /workspace/tmp/verl_rlhf /workspace/OAPL/tb
+
+export TRAIN_FILE="/workspace/data/oapl_round1_train.parquet"
+export EVAL_FILE="/workspace/data/oapl_round1_train.parquet"
+export MODEL_NAME="Qwen/Qwen3-4B-Instruct-2507"
+
+export TMPDIR=/workspace/tmp/tmp
+export TMP=/workspace/tmp/tmp
+export TEMP=/workspace/tmp/tmp
+export HF_HOME=/workspace/tmp/hf
+export HF_DATASETS_CACHE=/workspace/tmp/hf/datasets
+export TENSORBOARD_DIR=/workspace/OAPL/tb/qwen3_4b_2gpu_smoketest
+
+CUDA_VISIBLE_DEVICES=0,1 python -m verl.trainer.main_oapl \
+  data.run_offline=True \
+  data.use_precomputed_values=True \
+  data.train_files="['${TRAIN_FILE}']" \
+  data.val_files="['${EVAL_FILE}']" \
+  +data.cache_dir=/workspace/tmp/verl_rlhf \
+  data.tokenizer_model_max_length=3072 \
+  data.train_batch_size=8 \
+  data.max_prompt_length=1024 \
+  data.max_response_length=20480 \
+  data.filter_overlong_prompts=True \
+  data.truncation=right \
+  actor_rollout_ref.model.path="${MODEL_NAME}" \
+  actor_rollout_ref.model.use_remove_padding=True \
+  actor_rollout_ref.model.enable_gradient_checkpointing=True \
+  actor_rollout_ref.actor.ulysses_sequence_parallel_size=2 \
+  actor_rollout_ref.actor.ppo_mini_batch_size=8 \
+  actor_rollout_ref.actor.ppo_micro_batch_size_per_gpu=1 \
+  actor_rollout_ref.actor.ppo_max_token_len_per_gpu=3072 \
+  actor_rollout_ref.rollout.tensor_model_parallel_size=2 \
+  actor_rollout_ref.rollout.log_prob_micro_batch_size_per_gpu=1 \
+  actor_rollout_ref.rollout.enable_chunked_prefill=True \
+  actor_rollout_ref.rollout.max_num_batched_tokens=32768 \
+  actor_rollout_ref.rollout.gpu_memory_utilization=0.55 \
+  actor_rollout_ref.rollout.response_length=4096 \
+  actor_rollout_ref.ref.log_prob_micro_batch_size_per_gpu=1 \
+  critic.convert_to_v_star=True \
+  critic.beta1=1.0 \
+  critic.model.path="${MODEL_NAME}" \
+  critic.model.use_remove_padding=False \
+  critic.ppo_micro_batch_size_per_gpu=1 \
+  trainer.logger='[console,wandb,tensorboard]' \
+  trainer.project_name='OAPL' \
+  trainer.experiment_name='qwen3_4b_2gpu_smoketest' \
+  trainer.n_gpus_per_node=2 \
+  trainer.nnodes=1 \
+  trainer.total_epochs=1 \
+  trainer.val_before_train=False \
+  trainer.test_freq=-1 \
+  trainer.save_freq=-1 \
+  trainer.resume_mode=disable \
+  ray_init.num_cpus=16 \
+  ray_init.temp_dir=/workspace/tmp/ray
+```
 
 ## Data Pipeline
 

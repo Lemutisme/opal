@@ -133,6 +133,26 @@ def add_precomputed_rewards(batch):
     return reward_tensor, {}
 
 
+def build_online_response_rewards(batch, reward_tensor, rollout_n):
+    """Build per-sample response reward groups from online rollouts."""
+    if reward_tensor is None:
+        raise ValueError("reward_tensor is required to build online response_rewards.")
+    if "uid" not in batch.non_tensor_batch:
+        raise ValueError("Online OAPL expects uid in batch.non_tensor_batch for grouping rollouts.")
+
+    sequence_rewards = reward_tensor.sum(dim=-1)
+    uids = batch.non_tensor_batch["uid"]
+    uid_to_rewards = {}
+    for uid, reward in zip(uids.tolist(), sequence_rewards):
+        uid_to_rewards.setdefault(uid, []).append(reward)
+
+    invalid_uids = [uid for uid, rewards in uid_to_rewards.items() if len(rewards) != rollout_n]
+    if invalid_uids:
+        raise ValueError(f"Expected {rollout_n} rollouts per prompt, but found mismatched counts for {len(invalid_uids)} prompt(s).")
+
+    return torch.stack([torch.stack(uid_to_rewards[uid]) for uid in uids.tolist()], dim=0)
+
+
 def compute_log_p_metrics(log_prob: torch.Tensor, ref_log_prob: torch.Tensor, response_mask: torch.Tensor, pos_inds: torch.Tensor) -> dict:
     """Compute average, max, min log probabilities per token for both current and reference policies."""
     # log_prob, ref_log_prob: (bsz, response_length)
@@ -198,8 +218,8 @@ class RayOAPLTrainer(RayPPOTrainer):
         1. Ray resource pools from configuration
         2. Worker groups for each role (actor, critic, etc.)
         """
-        if self.config.data.use_precomputed_values:
-            self.use_critic = False
+        # OAPL always uses the closed-form V* estimate and never trains a critic.
+        self.use_critic = False
         self.resource_pool_manager.create_resource_pool()
 
         self.resource_pool_to_cls = {pool: {} for pool in self.resource_pool_manager.resource_pool_dict.values()}
@@ -350,6 +370,8 @@ class RayOAPLTrainer(RayPPOTrainer):
                 is_last_step = self.global_steps >= self.total_training_steps
 
                 with _timer("step", timing_raw):
+                    reward_extra_infos_dict = {}
+                    reward_future_resolved = False
                     if not self.config.data.run_offline:
                         # generate a batch
                         with _timer("gen", timing_raw):
@@ -469,6 +491,15 @@ class RayOAPLTrainer(RayPPOTrainer):
                             else:
                                 ref_log_prob = self.actor_rollout_wg.compute_ref_log_prob(batch)
                             batch = batch.union(ref_log_prob)
+                    if not self.config.data.run_offline and "response_rewards" not in batch.batch:
+                        if self.config.reward_model.launch_reward_fn_async:
+                            reward_tensor, reward_extra_infos_dict = ray.get(future_reward)
+                            reward_future_resolved = True
+                        batch.batch["response_rewards"] = build_online_response_rewards(
+                            batch=batch,
+                            reward_tensor=reward_tensor,
+                            rollout_n=self.config.actor_rollout_ref.rollout.n,
+                        )
                     # compute values
                     assert not self.use_critic  # No critic in A*PO
                     assert "response_rewards" in batch.batch, "If not using critic, response_rewards must be provided in the batch."
@@ -482,8 +513,7 @@ class RayOAPLTrainer(RayPPOTrainer):
                     batch.batch["values"] = values  # (batch_size,)
                     with _timer("adv", timing_raw):
                         # we combine with rule-based rm
-                        reward_extra_infos_dict = {}
-                        if self.config.reward_model.launch_reward_fn_async and not (self.config.data.run_offline and "precomputed_reward" in batch.batch):
+                        if self.config.reward_model.launch_reward_fn_async and not reward_future_resolved and not (self.config.data.run_offline and "precomputed_reward" in batch.batch):
                             reward_tensor, reward_extra_infos_dict = ray.get(future_reward)
                         batch.batch["token_level_scores"] = reward_tensor
 
@@ -552,7 +582,7 @@ class RayOAPLTrainer(RayPPOTrainer):
                 # training metrics
                 metrics.update({"training/global_step": self.global_steps, "training/epoch": epoch})
                 # collect metrics
-                metrics.update(compute_data_metrics(batch=batch, use_critic=self.use_critic or self.config.data.use_precomputed_values))
+                metrics.update(compute_data_metrics(batch=batch, use_critic="values" in batch.batch))
                 metrics.update(compute_timing_metrics(batch=batch, timing_raw=timing_raw))
                 # TODO: implement actual tflpo and theoretical tflpo
                 n_gpus = self.resource_pool_manager.get_n_gpus()

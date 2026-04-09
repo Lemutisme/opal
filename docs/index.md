@@ -11,6 +11,7 @@ OAPL（Optimal Advantage-based Policy Optimization with Lagged Inference Policy�
 | 文档 | 内容简介 |
 |------|----------|
 | [algorithm.md](algorithm.md) | OAPL 算法理论：数学推导、公式、与 PPO/GRPO 的对比 |
+| [paper_code_walkthrough.md](paper_code_walkthrough.md) | 论文与代码一一对照：公式、变量、训练步骤、online/offline/off-policy 语义与实现差异 |
 | [core_loss.md](core_loss.md) | 核心损失函数实现：`compute_policy_loss()` 逐行解析、PPO baseline 算法 |
 | [training_loop.md](training_loop.md) | 训练循环架构：入口、`RayOAPLTrainer.fit()` 步骤、在线/离线模式 |
 | [workers.md](workers.md) | Worker 系统：`DataParallelOAPLActor`、FSDP workers、Ray 分布式模式 |
@@ -20,11 +21,12 @@ OAPL（Optimal Advantage-based Policy Optimization with Lagged Inference Policy�
 ## 推荐阅读顺序
 
 1. **[algorithm.md](algorithm.md)** — 先理解算法理论和数学基础
-2. **[core_loss.md](core_loss.md)** — 理解核心损失函数如何实现论文中的公式
-3. **[training_loop.md](training_loop.md)** — 了解整体训练流程和数据流
-4. **[workers.md](workers.md)** — 理解分布式训练中各 worker 的角色
-5. **[data_pipeline.md](data_pipeline.md)** — 了解数据协议和预处理
-6. **[configuration.md](configuration.md)** — 查阅配置参数参考
+2. **[paper_code_walkthrough.md](paper_code_walkthrough.md)** — 把论文公式、代码变量、训练步骤和实现差异一次串起来
+3. **[core_loss.md](core_loss.md)** — 理解核心损失函数如何实现论文中的公式
+4. **[training_loop.md](training_loop.md)** — 了解整体训练流程和数据流
+5. **[workers.md](workers.md)** — 理解分布式训练中各 worker 的角色
+6. **[data_pipeline.md](data_pipeline.md)** — 了解数据协议和预处理
+7. **[configuration.md](configuration.md)** — 查阅配置参数参考
 
 ## 关键文件速查
 
